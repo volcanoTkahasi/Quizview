@@ -269,12 +269,36 @@ const Buzzer = (() => {
     async function openOrReopen() {
         await mutateBuzz(b => {
             if (b.phase === 'locked') return false;
-            b.phase = 'open'; b.answering = null; b.timerEnd = 0; b.timeUp = false;
+            // 問題番号の同期がまだ（○直後など）なら、ここで今の問題に合わせる。
+            // こうしないと直後に「問題が変わった」と判定されて受付が閉じてしまう。
+            const q = QuizCore.readState().rules.questionNum;
+            if (b.q !== q) { Object.assign(b, idleState()); b.q = q; }
+            // 前の問題の「誤答済み」が残っていて誰も押せない場合は押し直し扱い
+            if (!anyoneCanPress(Object.assign({}, b, { queue: [] }))) { b.queue = []; b.tried = []; b.times = {}; }
+            b.phase = 'open'; b.answering = null; b.timerEnd = 0; b.timeUp = false; b.openAt = Date.now();
         });
+        const nb = readBuzz();
+        if (nb.phase === 'open' && !anyoneCanPress(nb)) toast(closeReason());
+    }
+    // 押せる人がいない理由（受付が自動で閉じたときに出す）
+    function closeReason() {
+        const { players, rules } = QuizCore.readState();
+        const stage = players.filter(p => p.pool !== 'waiting');
+        if (!stage.length) return '壇上にプレイヤーがいないため受付できません';
+        if (rules.mpPending != null) return '攻撃先の選択中のため受付できません';
+        if (QuizCore.isGameOver(stage, rules)) return '試合が終了しているため受付できません';
+        return '押せるプレイヤーがいないため受付を終了しました（全員誤答済み・休み・勝ち抜け／敗退）';
+    }
+    let toastEl = null;
+    function toast(msg) {
+        if (!IS_SETUP || window.__REMOTE_VIEW) return;
+        if (!toastEl) { toastEl = document.createElement('div'); toastEl.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:99999;background:#333;color:#fff;font:bold 14px sans-serif;padding:8px 16px;border-radius:8px;box-shadow:0 3px 12px rgba(0,0,0,.5);max-width:90vw'; document.body.appendChild(toastEl); }
+        toastEl.textContent = msg; toastEl.style.display = 'block';
+        clearTimeout(toastEl._h); toastEl._h = setTimeout(() => { toastEl.style.display = 'none'; }, 5000);
     }
     async function resetBuzz() {
         // 押し直し：今の問題の受付をやり直す（誤答済みの人も含めて全員押せる）
-        await mutateBuzz(b => { Object.assign(b, idleState()); b.phase = 'open'; });
+        await mutateBuzz(b => { Object.assign(b, idleState()); b.phase = 'open'; b.openAt = Date.now(); });
     }
     async function stopBuzz() { await mutateBuzz(b => { Object.assign(b, idleState()); }); }
 
@@ -512,7 +536,10 @@ const Buzzer = (() => {
                 mutateBuzz(b => {
                     if (b.q === q) return false;
                     const first = b.q === undefined;
-                    if (!first) { Object.assign(b, idleState()); if (cfg.autoOpen) b.phase = 'open'; }
+                    // 問題が変わった直後（1.5秒以内）に手で受付開始していたら、それは新しい問題の受付なので閉じない
+                    const justOpened = b.phase === 'open' && b.answering == null && !(b.queue || []).length && b.openAt && Date.now() - b.openAt < 1500;
+                    if (justOpened) { b.tried = []; b.times = {}; }
+                    else if (!first) { Object.assign(b, idleState()); if (cfg.autoOpen) { b.phase = 'open'; b.openAt = Date.now(); } }
                     b.q = q;
                 });
             }
@@ -541,7 +568,12 @@ const Buzzer = (() => {
             if (e.key === 'quiz_players') renderPanel();
         });
         // 他の操作で問題が進んだ時、全員誤答で押せる人がいなくなった時などのため
-        setInterval(() => { const b = readBuzz(); if (b.phase === 'open' && !anyoneCanPress(b)) mutateBuzz(x => { if (x.phase === 'open' && !anyoneCanPress(x)) Object.assign(x, idleState()); else return false; }); }, 1000);
+        setInterval(() => {
+            const b = readBuzz();
+            if (b.phase !== 'open' || anyoneCanPress(b)) return;
+            if (b.openAt && Date.now() - b.openAt < 1500) return; // 開始直後は状態の反映待ち
+            mutateBuzz(x => { if (x.phase === 'open' && !anyoneCanPress(x)) Object.assign(x, idleState()); else return false; }).then(() => toast(closeReason()));
+        }, 1000);
     }
 
     // =====================================================================
@@ -588,7 +620,8 @@ const Buzzer = (() => {
             if (col && !e.target.closest('button')) pickTarget(Number(col.dataset.pid));
         });
         decorate();
-        startWatchers();
+        // 見るだけの画面（試合配信画面に埋め込んだ表示・スマホ）は受付状態を書き換えない
+        if (!window.__VIEW_ONLY && !window.__REMOTE_VIEW) startWatchers();
         (function tick() {
             const b = readBuzz();
             const el = document.querySelector('.buzz-count');
