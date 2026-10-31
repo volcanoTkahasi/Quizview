@@ -315,9 +315,36 @@ html body, html body *, html body .name-area, html body .comment-top-box, html b
             const count = Math.max(0, parseInt(localStorage.getItem('quiz_se_duck_count') || '0', 10) - 1);
             localStorage.setItem('quiz_se_duck_count', String(count));
         }
-        function playRandomSe(list) {
+        // 設定（setup の「勝ち抜けSE／敗退SE」）：ランダム or 指定ファイル or 自分の音声、音量
+        function seCfg() { try { return Object.assign({ win: 'random', winVol: 100, lose: 'random', loseVol: 100 }, JSON.parse(localStorage.getItem('quiz_se_cfg')) || {}); } catch (e) { return { win: 'random', winVol: 100, lose: 'random', loseVol: 100 }; } }
+        // 1回だけ鳴らす：同じ瞬間に別の表示画面（2枚目の表示画面など）が鳴らしていたら鳴らさない
+        const sePlayedLocal = {};
+        function playSe(kind, ids) {
+            if (window.__VIEW_ONLY || window.__REMOTE_VIEW) return; // 見るだけの画面・スマホでは鳴らさない
+            const sig = kind + ':' + ids.slice().sort().join(',');
+            const now = Date.now();
+            if (sePlayedLocal[sig] && now - sePlayedLocal[sig] < 10000) return;
+            sePlayedLocal[sig] = now;
+            // 表示画面が複数開いていても鳴らすのは1枚だけ（Web Locks を先に取れた画面が1.5秒持ち続ける）
+            if (navigator.locks && navigator.locks.request) {
+                navigator.locks.request('quiz-se-' + kind, { ifAvailable: true }, lk => {
+                    if (!lk) return;
+                    playSeNow(kind);
+                    return new Promise(r => setTimeout(r, 1500));
+                }).catch(() => { });
+            } else playSeNow(kind);
+        }
+        function playSeNow(kind) {
+            const c = seCfg(), sel = c[kind];
+            const list = SE_FILES[kind];
+            let file = sel === 'custom' ? localStorage.getItem('quiz_se_custom_' + kind) : sel;
+            if (!file || sel === 'random' || (sel !== 'custom' && !list.includes(sel))) file = list[Math.floor(Math.random() * list.length)];
+            playRandomSe([file], (c[kind + 'Vol'] ?? 100) / 100);
+        }
+        function playRandomSe(list, vol) {
             const file = list[Math.floor(Math.random() * list.length)];
             const audio = new Audio(file);
+            if (vol != null) audio.volume = Math.max(0, Math.min(1, vol));
             duckBgmStart();
             let ducked = true;
             const releaseDuck = () => { if (ducked) { ducked = false; duckBgmEnd(); } };
@@ -735,8 +762,8 @@ html body, html body *, html body .name-area, html body .comment-top-box, html b
 
             // 同時に複数人分の勝ち抜け/敗退が確定していても、SEはそれぞれ1回だけ鳴らす。
             // ただしミュート設定中は鳴らさない。
-            if (newWinnersThisUpdate > 0 && !isSeMuted()) playRandomSe(SE_FILES.win);
-            if (newLosersThisUpdate > 0 && !isSeMuted()) playRandomSe(SE_FILES.lose);
+            if (newWinnersThisUpdate > 0 && !isSeMuted()) playSe('win', newWinCut.map(p => p.id));
+            if (newLosersThisUpdate > 0 && !isSeMuted()) playSe('lose', newLoseCut.map(p => p.id));
 
             if (needsSync) {
                 QuizCore.mutate((latestPlayers) => {
