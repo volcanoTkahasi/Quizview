@@ -30,7 +30,7 @@ const QuizCore = (() => {
     const DEFAULT_RULES = {
         ruleType: "normal", winLimit: 5, loseLimit: 3, extraLimit: 1, questionNum: 1, questionOffset: 0,
         showTimeRaceScore: false, rentouMode: "new", winEruptionEffect: true, isTopGlow: true,
-        swe1_o: 1, swe1_x: 2, swe2_o: 3, swe2_x: 3, swe3_o: 6, swe3_x: 4, swe4_o: 10, swe4_x: 5,
+        sweMode: 'formula', swe1_o: 1, swe1_x: 2, swe2_o: 3, swe2_x: 3, swe3_o: 6, swe3_x: 4, swe4_o: 10, swe4_x: 5,
         showAnswer: true, isTextHidden: false, qText: "", aText: "",
         timerRunning: false, timerRemaining: 300, timerLastUpdated: Date.now(), isDeliberation: false,
         ruleNameMode: "auto", customRuleName: "", chanceMode: "single"
@@ -223,6 +223,9 @@ const QuizCore = (() => {
 
     // ---- rule helpers (single source of truth, used by both screens) --------------
     function getSwedishPenalty(circles, r) {
+        // 既定は数式 f(x) = floor((1 + √(1 + 8x)) / 2)（x=正解数）。
+        // 0○→1×, 1〜2○→2×, 3〜5○→3×, 6〜9○→4×, 10〜14○→5×, 15〜20○→6× …（Swedish15以上にも対応）
+        if (r.sweMode !== 'table') return Math.floor((1 + Math.sqrt(1 + 8 * Math.max(0, circles || 0))) / 2);
         let pen = 1;
         if (circles >= r.swe4_o) pen = r.swe4_x;
         else if (circles >= r.swe3_o) pen = r.swe3_x;
